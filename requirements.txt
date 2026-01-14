@@ -5,3 +5,7 @@ python-dotenv
 SQLAlchemy
 pymysql
 prophet
+scipy
+plotly
+numpy
+scikit-learn

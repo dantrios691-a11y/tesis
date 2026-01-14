@@ -10,6 +10,14 @@ def get_engine():
     name = os.getenv("DB_NAME", "prediccion_ite")
     user = os.getenv("DB_USER", "root")
     password = os.getenv("DB_PASS", "")
+    
+    print(f"Intentando conectar al host: {host}")
 
     url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{name}"
+
+
     return create_engine(url, pool_pre_ping=True)
+
+
+
+

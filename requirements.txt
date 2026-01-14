@@ -8,4 +8,5 @@ prophet
 scipy
 plotly
 numpy
-scikit-learn
+scikit-learn 
+mlxtend

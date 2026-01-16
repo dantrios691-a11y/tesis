@@ -20,7 +20,7 @@ def build_client_snapshots(
         fechas = d["FECHA"].unique()
 
         if len(fechas) < 2:
-            continue  # no sirve para ML
+            continue  
 
         min_fecha = fechas[1]
         max_fecha = fechas.max() - timedelta(days=horizon_days)

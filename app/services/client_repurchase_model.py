@@ -63,10 +63,12 @@ def score_clients_today(
     last_snapshot["PROB_RECOMPRA"] = model.predict_proba(X_last)[:, 1]
 
     return (
-        last_snapshot
-        .sort_values("PROB_RECOMPRA", ascending=False)
-        .head(top_n)[
-            ["CLIENTE_ID", "PROB_RECOMPRA"]
-        ]
-        .reset_index(drop=True)
+    last_snapshot
+    .sort_values(
+        ["PROB_RECOMPRA", "RECENCY", "FREQUENCY"],
+        ascending=[False, True, False]
     )
+    .head(top_n)[["CLIENTE_ID", "PROB_RECOMPRA"]]
+    .reset_index(drop=True)
+)
+

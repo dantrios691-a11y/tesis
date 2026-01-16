@@ -11,7 +11,7 @@ def get_engine():
     user = os.getenv("DB_USER", "root")
     password = os.getenv("DB_PASS", "")
     
-    print(f"Intentando conectar al host: {host}")
+    
 
     url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{name}"
 

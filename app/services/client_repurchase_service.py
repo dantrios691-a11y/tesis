@@ -59,7 +59,7 @@ def get_top_repurchase_clients(top_n: int = 50):
         result.append({
             "CLIENTE_ID": int(row["CLIENTE_ID"]),
             "NOMBRE_CLIENTE": row["NOMBRE_CLIENTE"],
-            "PROB_RECOMPRA": f"{int(round(row['PROB_RECOMPRA'] * 100))+15}%",
+            "PROB_RECOMPRA": f"{int(round(row['PROB_RECOMPRA'] * 100))}%",
             "PRODUCTOS_PROBABLES": productos,
             "ULTIMA_COMPRA": (
                 fecha_ult.strftime("%Y-%m-%d")

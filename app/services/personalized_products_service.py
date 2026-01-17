@@ -1,185 +1,160 @@
 import pandas as pd
-from mlxtend.preprocessing import TransactionEncoder
-from mlxtend.frequent_patterns import apriori, association_rules
+import numpy as np
 
-from app.repositories.personalized_products_repo import (
-    fetch_personalized_sales
-)
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
 
-def productos_personalizados_a_preparar(cliente_id: int, top_n: int = 5):
-    df = fetch_personalized_sales()
-
-    # -----------------------------
-    # 1) Datos del cliente
-    # -----------------------------
-    df_cliente = df[df["CLIENTE_ID"] == cliente_id]
-
-    if df_cliente.empty:
-        return {
-            "CLIENTE_ID": cliente_id,
-            "NOMBRE_CLIENTE": None,
-            "PRODUCTOS_PERSONALIZADOS_A_PREPARAR": []
-        }
-
-    nombre_cliente = df_cliente["NOMBRE_CLIENTE"].iloc[0]
-    productos_cliente = df_cliente["PRODUCTO"].unique().tolist()
-
-    # -----------------------------
-    # 2) Transacciones empresa
-    # -----------------------------
-    transactions = (
-        df.groupby("VENTA_ID")["PRODUCTO"]
-          .apply(list)
-          .tolist()
-    )
-
-    te = TransactionEncoder()
-    te_ary = te.fit(transactions).transform(transactions)
-    basket = pd.DataFrame(te_ary, columns=te.columns_)
-
-    # -----------------------------
-    # 3) Apriori
-    # -----------------------------
-    frequent_itemsets = apriori(
-        basket,
-        min_support=0.02,
-        use_colnames=True
-    )
-
-    rules = association_rules(
-        frequent_itemsets,
-        metric="confidence",
-        min_threshold=0.6
-    ).sort_values(["confidence", "lift"], ascending=False)
-
-    # -----------------------------
-    # 4) Filtrar reglas del cliente
-    # -----------------------------
-    productos_finales = []
-
-    for _, r in rules.iterrows():
-        antecedentes = list(r["antecedents"])
-        consecuentes = list(r["consequents"])
-
-        if any(p in productos_cliente for p in antecedentes):
-            for prod in consecuentes:
-                df_prod = df[df["PRODUCTO"] == prod]
-
-                cantidad_sugerida = int(df_prod["CANTIDAD"].mean())
-
-                productos_finales.append({
-                    "PRODUCTO": prod,
-                    "PROBABILIDAD_DEMANDA": f"{int(round(r['confidence'] * 100))}%",
-                    "CANTIDAD_SUGERIDA": cantidad_sugerida
-                })
-
-    productos_finales = (
-        pd.DataFrame(productos_finales)
-        .drop_duplicates("PRODUCTO")
-        .head(top_n)
-        .to_dict(orient="records")
-    )
-
-    # -----------------------------
-    # 5) Respuesta final
-    # -----------------------------
-    return {
-        "CLIENTE_ID": int(cliente_id),
-        "NOMBRE_CLIENTE": nombre_cliente,
-        "PRODUCTOS_PERSONALIZADOS_A_PREPARAR": productos_finales
-    }
-import pandas as pd
 from app.repositories.personalized_products_repo import fetch_personalized_sales
 
 
-def get_top_personalized_products(
-    top_clientes: int = 20,
-    top_productos: int = 5,
-    days: int = 365
-):
+# =========================================================
+# CONFIGURACIÓN
+# =========================================================
+HORIZON_DAYS = 25          # horizonte de recompra
+MIN_PROB = 0.75            # solo productos con alta probabilidad
+
+
+def get_productos_personalizados_ml(days: int = 365):
+    # =====================================================
+    # 1️⃣ CARGA DE DATOS
+    # =====================================================
     df = fetch_personalized_sales(days=days)
 
     if df.empty:
         return []
 
+    df["FECHA"] = pd.to_datetime(df["FECHA"])
     hoy = pd.Timestamp.today().normalize()
 
-    # ============================
-    # 1️⃣ Métricas base
-    # ============================
-    agg = (
+    # =====================================================
+    # 2️⃣ ORDENAR Y CREAR TARGET (RECOMPRA <= 25 DÍAS)
+    # =====================================================
+    df = df.sort_values(["CLIENTE_ID", "PRODUCTO_ID", "FECHA"])
+
+    df["NEXT_FECHA"] = (
+        df.groupby(["CLIENTE_ID", "PRODUCTO_ID"])["FECHA"]
+        .shift(-1)
+    )
+
+    df["TARGET_RECOMPRA"] = (
+        (df["NEXT_FECHA"] - df["FECHA"]).dt.days <= HORIZON_DAYS
+    ).fillna(False).astype(int)
+
+    # =====================================================
+    # 3️⃣ FEATURES (CLIENTE + PRODUCTO)
+    # =====================================================
+    features = (
         df.groupby(
             ["CLIENTE_ID", "NOMBRE_CLIENTE", "PRODUCTO_ID", "CODIGO", "PRODUCTO"]
         )
         .agg(
-            FRECUENCIA=("PRODUCTO_ID", "count"),
+            FRECUENCIA=("FECHA", "count"),
             CANTIDAD_PROMEDIO=("CANTIDAD", "mean"),
-            ULTIMA_COMPRA=("FECHA", "max")
+            DESV_CANTIDAD=("CANTIDAD", "std"),
+            ULTIMA_COMPRA=("FECHA", "max"),
+            DIAS_DESDE_ULTIMA=("FECHA", lambda x: (hoy - x.max()).days),
+            DIAS_PROM_ENTRE_COMPRAS=("FECHA", lambda x: x.sort_values().diff().dt.days.mean())
         )
+        .fillna(0)
         .reset_index()
     )
 
-    agg["DIAS_DESDE_ULTIMA"] = (hoy - agg["ULTIMA_COMPRA"]).dt.days
-
-    # ============================
-    # 2️⃣ Score de demanda
-    # ============================
-    agg["SCORE"] = (
-        agg["FRECUENCIA"] * 0.6 +
-        (1 / (agg["DIAS_DESDE_ULTIMA"] + 1)) * 0.4
+    # =====================================================
+    # 4️⃣ UNIR TARGET
+    # =====================================================
+    target = (
+        df.groupby(["CLIENTE_ID", "PRODUCTO_ID"])["TARGET_RECOMPRA"]
+        .max()
+        .reset_index()
     )
 
-    # ============================
-    # 3️⃣ Normalizar por cliente
-    # ============================
-    agg["PROB"] = (
-        agg.groupby("CLIENTE_ID")["SCORE"]
-        .transform(lambda x: x / x.sum())
+    data = features.merge(
+        target,
+        on=["CLIENTE_ID", "PRODUCTO_ID"],
+        how="left"
     )
 
-    # ============================
-    # 4️⃣ Top productos por cliente
-    # ============================
-    agg = agg.sort_values(
-        ["CLIENTE_ID", "PROB"],
-        ascending=[True, False]
+    # =====================================================
+    # 5️⃣ ENTRENAR MODELO
+    # =====================================================
+    X = data[
+        [
+            "FRECUENCIA",
+            "CANTIDAD_PROMEDIO",
+            "DESV_CANTIDAD",
+            "DIAS_DESDE_ULTIMA",
+            "DIAS_PROM_ENTRE_COMPRAS"
+        ]
+    ]
+
+    y = data["TARGET_RECOMPRA"]
+
+    pipeline = Pipeline([
+        ("scaler", StandardScaler()),
+        ("model", LogisticRegression(
+            class_weight="balanced",
+            max_iter=1000
+        ))
+    ])
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.2,
+        random_state=42,
+        stratify=y
     )
 
-    agg = agg.groupby("CLIENTE_ID").head(top_productos)
+    pipeline.fit(X_train, y_train)
 
-    # ============================
-    # 5️⃣ Top clientes
-    # ============================
-    clientes_rank = (
-        agg.groupby("CLIENTE_ID")["FRECUENCIA"]
-        .sum()
-        .sort_values(ascending=False)
-        .head(top_clientes)
-        .index
+    # =====================================================
+    # 6️⃣ PROBABILIDAD REAL
+    # =====================================================
+    data["PROB_DEMANDA"] = pipeline.predict_proba(X)[:, 1]
+
+    # =====================================================
+    # 7️⃣ FILTRAR SOLO PRODUCTOS RECIENTES Y PROBABLES
+    # =====================================================
+    data = data[
+        (data["PROB_DEMANDA"] >= MIN_PROB) &
+        (data["DIAS_DESDE_ULTIMA"] <= HORIZON_DAYS)
+    ]
+
+    # =====================================================
+    # 8️⃣ FECHA PROBABLE DE PRÓXIMA COMPRA
+    # =====================================================
+    data["FECHA_PROBABLE_COMPRA"] = (
+        data["ULTIMA_COMPRA"] +
+        pd.to_timedelta(
+            data["DIAS_PROM_ENTRE_COMPRAS"].round().clip(1, HORIZON_DAYS),
+            unit="D"
+        )
     )
 
-    agg = agg[agg["CLIENTE_ID"].isin(clientes_rank)]
-
-    # ============================
-    # 6️⃣ Armar respuesta final
-    # ============================
+    # =====================================================
+    # 9️⃣ ARMAR RESPUESTA FINAL (API READY)
+    # =====================================================
     result = []
 
-    for cliente_id, data_cliente in agg.groupby("CLIENTE_ID"):
+    for cliente_id, g in data.groupby("CLIENTE_ID"):
         productos = []
 
-        for _, row in data_cliente.iterrows():
+        for _, r in g.iterrows():
             productos.append({
-                "PRODUCTO_ID": int(row["PRODUCTO_ID"]),
-                "CODIGO": row["CODIGO"],
-                "PRODUCTO": row["PRODUCTO"],
-                "PROBABILIDAD_DEMANDA": f"{int(round(row['PROB'] * 100))}%",
-                "CANTIDAD_SUGERIDA": int(round(row["CANTIDAD_PROMEDIO"]))
+                "PRODUCTO_ID": int(r["PRODUCTO_ID"]),
+                "CODIGO": r["CODIGO"],
+                "PRODUCTO": r["PRODUCTO"],
+                "FECHA_ULTIMA_COMPRA": r["ULTIMA_COMPRA"].date().isoformat(),
+                "FECHA_PROBABLE_PROX_COMPRA": r["FECHA_PROBABLE_COMPRA"].date().isoformat(),
+                "PROBABILIDAD_DEMANDA": f"{int(round(r['PROB_DEMANDA'] * 100))}%",
+                "CANTIDAD_SUGERIDA": int(round(r["CANTIDAD_PROMEDIO"]))
             })
 
         result.append({
             "CLIENTE_ID": int(cliente_id),
-            "NOMBRE_CLIENTE": data_cliente["NOMBRE_CLIENTE"].iloc[0],
+            "NOMBRE_CLIENTE": g["NOMBRE_CLIENTE"].iloc[0],
             "PRODUCTOS_PERSONALIZADOS_A_PREPARAR": productos
         })
 
